@@ -1,0 +1,10 @@
+{
+  "identityName": "7395C427.PENDING",
+  "publisher": "CN=0220A900-026B-463F-AEFE-0F5505669E86",
+  "publisherDisplayName": "海边知心人",
+  "packageFamilyName": "7395C427.PENDING_10hbf8rxree50",
+  "packageSid": "",
+  "storeId": "",
+  "storeDeepLink": "",
+  "note": "【待替换】极简视频播放器在 Partner Center 注册后，把 产品标识（Package/Identity/Name、PFN、Package SID、Store ID）填到这里；发布方与显示名已按同一账号预填。提交商店的包由微软重新签名，本地打包默认不签名；需要本地侧载测试时用 bash 'build_msix[极简视频播放器].sh' --sign 生成自签证书。"
+}

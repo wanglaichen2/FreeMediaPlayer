@@ -1,0 +1,17 @@
+# ---- 构建产物 ----
+target/
+
+# ---- 打包输出与签名材料（含测试证书私钥，禁止入库）----
+Pack/Output/
+Pack/*/Output/
+Pack/Signing/
+Pack/msix_layout_*/
+
+# ---- 本地临时、缓存与编辑器目录 ----
+.run/
+.screenshots/
+*.log
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/

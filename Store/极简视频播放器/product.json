@@ -1,0 +1,10 @@
+{
+  "productName": "FreeMediaPlayer",
+  "packageName": "FreeMediaPlayer",
+  "productId": "free-media-player",
+  "appId": "FreeMediaPlayer",
+  "executableName": "FreeMediaPlayer",
+  "displayName": "极简视频播放器",
+  "description": "极简视频播放器：免费、开箱即播的本地视频与图片播放器，支持 HEVC/MKV/RMVB 等格式。",
+  "version": "0.0.1"
+}

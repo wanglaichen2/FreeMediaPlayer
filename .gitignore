@@ -7,6 +7,10 @@ Pack/*/Output/
 Pack/Signing/
 Pack/msix_layout_*/
 
+# ---- 商店正式身份等本地敏感信息（仅存本地，禁止入库）----
+Store/*/identity.local.json
+Store/*/*.local.txt
+
 # ---- 本地临时、缓存与编辑器目录 ----
 .run/
 .screenshots/

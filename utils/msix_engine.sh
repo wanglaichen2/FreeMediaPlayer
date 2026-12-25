@@ -5,7 +5,8 @@
 #   bash utils/msix_engine.sh [--no-build] [--sign|--no-sign] [--product 商品名] [0.0.1]
 #   bash 'build_msix[极简视频播放器].sh' [--no-build] [--sign|--no-sign] [0.0.1]
 #
-# 身份取自 Store/<产品>/identity.json（当前为占位身份，注册后替换为 Partner Center 正式身份）。
+# 身份优先取自 Store/<产品>/identity.local.json（正式身份，已 git 忽略，仅存本地）；
+# 没有该文件时回退到仓库内的占位 identity.json。
 # 默认不签名：提交商店时微软会重新签名；本地侧载测试用 --sign 生成自签证书。
 #
 # 产物：Pack/<产品>/Output/FreeMediaPlayer_<四段式版本>_x64.msix
@@ -21,7 +22,7 @@ PRODUCT="${MSIX_PRODUCT:-极简视频播放器}"
 APP_VER="${MSIX_VERSION:-}"
 
 usage() {
-  sed -n '2,11p' "$0"
+  sed -n '2,12p' "$0"
 }
 
 normalize_version() {

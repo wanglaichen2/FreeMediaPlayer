@@ -68,6 +68,12 @@ if (-not $Product) { $Product = "极简视频播放器" }
 
 $StoreDir = Join-Path $StoreRoot $Product
 $IdentityPath = Join-Path $StoreDir "identity.json"
+# 正式商店身份放 identity.local.json（已 git 忽略）；存在则优先使用，仓库里只留占位 identity.json
+$LocalIdentityPath = Join-Path $StoreDir "identity.local.json"
+if (Test-Path -LiteralPath $LocalIdentityPath) {
+  $IdentityPath = $LocalIdentityPath
+  Write-Host "[INFO] Identity source: local override (identity.local.json, git-ignored)"
+}
 $ProductPath = Join-Path $StoreDir "product.json"
 if (-not (Test-Path -LiteralPath $IdentityPath)) {
   throw "Missing Store\$Product\identity.json"

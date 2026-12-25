@@ -43,12 +43,10 @@ if (-not (Test-Path -LiteralPath $ExePath)) {
 }
 
 $OutDir = Join-Path $PackRoot "Output\01_portable"
-$ProductOutDir = Join-Path (Join-Path $PackRoot $Product) "Output"
 $FolderName = $packageName + "_" + $ThreeVer + "_x64_Portable"
 $DestDir = Join-Path $OutDir $FolderName
 $ZipPath = Join-Path $OutDir ($FolderName + ".zip")
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-New-Item -ItemType Directory -Path $ProductOutDir -Force | Out-Null
 
 Write-Host "[INFO] Product : $Product"
 Write-Host "[INFO] Version : $ThreeVer"
@@ -69,16 +67,13 @@ Write-Host "[2/3] Create ZIP ..."
 if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
 Compress-Archive -Path (Join-Path $DestDir "*") -DestinationPath $ZipPath -Force
 
-Write-Host "[3/3] Write SHA256 and sync product output ..."
+Write-Host "[3/3] Write SHA256 ..."
 $hash = Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256
 $HashPath = $ZipPath + ".sha256.txt"
 ($hash.Hash + "  " + (Split-Path -Leaf $ZipPath)) |
   Set-Content -LiteralPath $HashPath -Encoding UTF8
-Copy-Item -LiteralPath $ZipPath -Destination $ProductOutDir -Force
-Copy-Item -LiteralPath $HashPath -Destination $ProductOutDir -Force
 
 Write-Host ""
 Write-Host "Portable directory: $DestDir"
 Write-Host "Portable ZIP: $ZipPath"
-Write-Host "Product copy: $(Join-Path $ProductOutDir (Split-Path -Leaf $ZipPath))"
 exit 0

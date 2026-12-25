@@ -1,6 +1,6 @@
 [package]
 name = "free-media-player"
-version = "0.0.1"
+version = "0.0.2"
 description = "极简视频播放器 — 极简本地视频 / 图片播放器（Win32 + libmpv）"
 authors = ["chenwl"]
 edition = "2021"

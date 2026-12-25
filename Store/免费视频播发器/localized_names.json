@@ -1,0 +1,12 @@
+{
+  "languages": {
+    "zh-CN": {
+      "displayName": "免费视频播发器",
+      "description": "免费视频播发器：免费、开箱即播的本地视频与音频播放器，支持 HEVC/MKV/RMVB 等格式。"
+    },
+    "en-US": {
+      "displayName": "免费视频播发器",
+      "description": "A free local video and audio player that plays HEVC, MKV, RMVB and more out of the box."
+    }
+  }
+}

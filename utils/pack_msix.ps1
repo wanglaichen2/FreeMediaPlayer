@@ -241,7 +241,7 @@ if (-not $usePfx -and $env:MSIX_SIGN_PFX_BASE64) {
 $effectiveSign = $SignMode
 if ($effectiveSign -eq "auto") {
   if ($usePfx) { $effectiveSign = "yes" }
-  elseif ([string]$identity.identityName -match '^\d+\.[A-Za-z0-9]+$') { $effectiveSign = "no" }
+  elseif ([string]$identity.identityName -match '^[0-9A-Za-z]+\.[A-Za-z0-9]+$') { $effectiveSign = "no" }
   else { $effectiveSign = "yes" }
 }
 $signed = $false

@@ -11,7 +11,7 @@ mod mpv;
 
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use mpv::{cstring, wide, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG};
@@ -65,11 +65,16 @@ const MF_STRING: u32 = 0x0000;
 const MF_POPUP: u32 = 0x0010;
 const MF_SEPARATOR: u32 = 0x0800;
 const MF_CHECKED: u32 = 0x0008;
+const MF_GRAYED: u32 = 0x0001;
 const MF_BYCOMMAND: u32 = 0x0000;
+const MF_BYPOSITION: u32 = 0x0400;
 
 /* 菜单命令 ID */
 const CMD_OPEN: usize = 1001;
 const CMD_OPEN_FOLDER: usize = 1002;
+const CMD_HISTORY_BASE: usize = 1100;
+/// 最近打开历史最多保留条数
+const HISTORY_MAX: usize = 30;
 const CMD_SHOT: usize = 1003;
 const CMD_EXIT: usize = 1099;
 const CMD_PLAY: usize = 2001;
@@ -81,6 +86,8 @@ const CMD_LOOP_LIST: usize = 2012;
 const CMD_SPEED_BASE: usize = 2020;
 const CMD_FULLSCREEN: usize = 3001;
 const CMD_TOPMOST: usize = 3002;
+const CMD_VIS_SPECTRUM: usize = 3010;
+const CMD_VIS_WAVE: usize = 3011;
 const CMD_KEYS: usize = 4001;
 const CMD_ABOUT: usize = 4002;
 
@@ -96,6 +103,49 @@ const COL_TEXT: u32 = 0x00b8_afa9; // #a9afb8
 const COL_ACCENT: u32 = 0x0018_c5f5; // #f5c518 与主程序一致的黄色
 const COL_TRACK: u32 = 0x0044_3d3a; // #3a3d44
 const COL_KNOB: u32 = 0x00f2_efee; // #eeeff2
+const COL_WAVE: u32 = 0x005c_5048; // #48505c 波形总览未播放部分
+
+/// 音频模式的可视化模式：0 频谱柱，1 波形图
+const VIS_SPECTRUM: u8 = 0;
+const VIS_WAVE: u8 = 1;
+
+/// 频谱柱：showfreqs 先以 32 像素宽渲染 32 根对数频率柱，放大到 1280x360
+/// （每根柱 40px：柱宽 32px + 间隔 8px）并用 drawgrid 压黑分隔线，
+/// 再上下各补 180 黑边居中到 1280x720，使频谱高度只占画面一半；黑底 + 强调色。
+const VIS_SPECTRUM_GRAPH: &str = "[aid1]asplit[ao][vis];\
+[vis]aformat=channel_layouts=mono,volume=2,\
+showfreqs=s=32x360:mode=bar:ascale=log:fscale=log:win_size=2048:rate=30:colors=0xF5C518,\
+scale=1280:360:flags=neighbor,drawgrid=w=40:h=10000:t=8:c=black,\
+pad=1280:720:0:180:black,format=rgb24[vo]";
+
+/// 波形图：showwaves 的 p2p 连线模式画成示波器曲线，再经 dilation 加粗，
+/// 画面保持 1280x720铺满整个区域（不上下收窄留黑边），
+/// volume=0.4 使波形振幅减半显示；黑底，波形以紫色为基色并经 hue 滤镜
+/// 随时间随机起点、随机方向与速度做平滑渐变（默认模式），线条随音乐实时变化。
+fn vis_graph(mode: u8) -> String {
+    if mode == VIS_WAVE {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static HUE_SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0);
+        let seed = nanos
+            ^ ((std::process::id() as u64) << 32)
+            ^ HUE_SEQ.fetch_add(0x9E37_79B9, Ordering::Relaxed);
+        let start = seed % 360;
+        let speed = 18 + ((seed >> 16) % 30) as i32;
+        let speed = if (seed >> 48) & 1 == 0 { speed } else { -speed };
+        format!(
+            "[aid1]asplit[ao][vis];\
+[vis]aformat=channel_layouts=mono,volume=0.4,\
+showwaves=s=1280x720:mode=p2p:colors=0xA855F7:rate=30,\
+dilation,hue=h='{start}+({speed})*t',format=rgb24[vo]"
+        )
+    } else {
+        VIS_SPECTRUM_GRAPH.to_string()
+    }
+}
 
 const DT_CENTER: u32 = 0x0000_0001;
 const DT_VCENTER: u32 = 0x0000_0004;
@@ -296,6 +346,7 @@ extern "system" {
     fn CreateMenu() -> isize;
     fn CreatePopupMenu() -> isize;
     fn AppendMenuW(menu: isize, flags: u32, id: usize, item: *const u16) -> i32;
+    fn DeleteMenu(menu: isize, u: u32, flags: u32) -> i32;
     fn SetMenu(hwnd: isize, menu: isize) -> i32;
     fn CheckMenuRadioItem(menu: isize, first: u32, last: u32, check: u32, flags: u32) -> i32;
     fn CheckMenuItem(menu: isize, id: u32, flags: u32) -> u32;
@@ -306,6 +357,20 @@ extern "system" {
     fn CreateSolidBrush(color: u32) -> isize;
     fn DeleteObject(obj: isize) -> i32;
     fn SelectObject(hdc: isize, obj: isize) -> isize;
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn CreateCompatibleBitmap(hdc: isize, width: i32, height: i32) -> isize;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn BitBlt(
+        dst: isize,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        src: isize,
+        src_x: i32,
+        src_y: i32,
+        rop: u32,
+    ) -> i32;
     fn SetTextColor(hdc: isize, color: u32) -> u32;
     fn SetBkMode(hdc: isize, mode: i32) -> i32;
     fn DrawTextW(hdc: isize, text: *const u16, len: i32, rect: *mut RectI, flags: u32) -> i32;
@@ -359,6 +424,7 @@ static MAIN_MENU: AtomicIsize = AtomicIsize::new(0);
 static LOOP_MENU: AtomicIsize = AtomicIsize::new(0);
 static SPEED_MENU: AtomicIsize = AtomicIsize::new(0);
 static VIEW_MENU: AtomicIsize = AtomicIsize::new(0);
+static VIS_MENU: AtomicIsize = AtomicIsize::new(0);
 
 /// 拖拽状态：0 无，1 进度，2 音量
 static DRAG: AtomicU8 = AtomicU8::new(0);
@@ -370,8 +436,16 @@ static MEDIA_MODE: AtomicU8 = AtomicU8::new(MODE_VIDEO);
 /// 循环模式：0 不循环，1 单文件循环，2 列表循环
 static LOOP_MODE: AtomicU8 = AtomicU8::new(0);
 static TOPMOST: AtomicU8 = AtomicU8::new(0);
+/// 音频模式可视化：0 频谱柱，1 波形图
+static VIS_MODE: AtomicU8 = AtomicU8::new(VIS_WAVE);
 /// 上一帧是否已播完（用于只触发一次循环动作）
 static LAST_ENDED: AtomicU8 = AtomicU8::new(0);
+/// 音频波形总览：整首音频的（正峰, 负峰）包络（0~1）及对应任务代号，
+/// 代号不一致的旧结果直接丢弃；512 个采样点（内部按 2048 桶统计后每 4 桶取 1），
+/// 逐像素连续铺满进度区（不收窄、无缝隙）
+const PEAK_BARS: usize = 512;
+static PEAK_GEN: AtomicU64 = AtomicU64::new(0);
+static PEAKS: Mutex<Option<(u64, Vec<(f32, f32)>)>> = Mutex::new(None);
 /// 图片缩放（log2 档位，0 为原始适应窗口）
 static ZOOM: Mutex<f64> = Mutex::new(0.0);
 
@@ -398,6 +472,125 @@ static STATE: Mutex<PlayState> = Mutex::new(PlayState {
 
 /// 正在播放的文件，截图时用来确定保存目录和文件名
 static VIDEO_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// 最近打开的文件历史（仅拖拽和菜单主动打开的文件进入，最新在前，最多 30 条）
+static HISTORY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static HIST_MENU: AtomicIsize = AtomicIsize::new(0);
+
+/// 历史记录文件位置：%APPDATA%\FreeMediaPlayer\history.txt（每行一个完整路径）
+fn history_file_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(base).join("FreeMediaPlayer").join("history.txt"))
+}
+
+fn load_history() {
+    let Some(path) = history_file_path() else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut items: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(HISTORY_MAX)
+        .map(str::to_string)
+        .collect();
+    items.dedup();
+    if let Ok(mut guard) = HISTORY.lock() {
+        *guard = items;
+    }
+}
+
+fn save_history() {
+    let Some(path) = history_file_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let content = HISTORY
+        .lock()
+        .map(|guard| guard.join("\n"))
+        .unwrap_or_default();
+    let _ = std::fs::write(path, content);
+}
+
+/// 记录一条最近打开历史并立即刷新「文件 → 最近打开」菜单
+fn add_history(path: &Path) {
+    let value = path.to_string_lossy().to_string();
+    if value.is_empty() {
+        return;
+    }
+    let key = value.to_lowercase();
+    if let Ok(mut guard) = HISTORY.lock() {
+        guard.retain(|item| item.to_lowercase() != key);
+        guard.insert(0, value);
+        guard.truncate(HISTORY_MAX);
+    }
+    save_history();
+    rebuild_history_menu();
+}
+
+fn history_label(path: &str) -> String {
+    const MAX_CHARS: usize = 76;
+    let chars: Vec<char> = path.chars().collect();
+    let shown = if chars.len() <= MAX_CHARS {
+        path.to_string()
+    } else {
+        let half = MAX_CHARS / 2;
+        let head: String = chars[..half].iter().collect();
+        let tail: String = chars[chars.len() - half..].iter().collect();
+        format!("{head}…{tail}")
+    };
+    shown.replace('&', "&&")
+}
+
+fn rebuild_history_menu() {
+    let menu = HIST_MENU.load(Ordering::SeqCst);
+    if menu == 0 {
+        return;
+    }
+    let items = HISTORY.lock().map(|guard| guard.clone()).unwrap_or_default();
+    unsafe {
+        while DeleteMenu(menu, 0, MF_BYPOSITION) != 0 {}
+        if items.is_empty() {
+            append_item(menu, MF_STRING | MF_GRAYED, 0, "（暂无记录）");
+        } else {
+            for (index, path) in items.iter().enumerate() {
+                append_item(
+                    menu,
+                    MF_STRING,
+                    CMD_HISTORY_BASE + index,
+                    &history_label(path),
+                );
+            }
+        }
+    }
+}
+
+fn open_history(index: usize) {
+    let Some(path) = HISTORY
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(index).cloned())
+    else {
+        return;
+    };
+    let file = PathBuf::from(&path);
+    if file.is_file() {
+        add_history(&file);
+        open_path(&file);
+    } else {
+        if let Ok(mut guard) = HISTORY.lock() {
+            guard.retain(|item| *item != path);
+        }
+        save_history();
+        rebuild_history_menu();
+        mpv_command(&["show-text", "文件不存在，已从历史记录移除", "2500"]);
+    }
+}
 
 static SAVED_RECT: Mutex<RectI> = Mutex::new(RectI {
     left: 0,
@@ -540,6 +733,10 @@ unsafe fn build_menu() -> isize {
     // 文件
     let file = CreatePopupMenu();
     append_item(file, MF_STRING, CMD_OPEN, "打开文件(&O)...\tCtrl+O");
+    let history = CreatePopupMenu();
+    append_popup(file, history, "最近打开(&H)");
+    HIST_MENU.store(history, Ordering::SeqCst);
+    rebuild_history_menu();
     append_item(file, MF_STRING, CMD_OPEN_FOLDER, "打开所在文件夹(&E)");
     append_item(file, MF_STRING, CMD_SHOT, "截图(&S)\tS");
     append_separator(file);
@@ -573,6 +770,13 @@ unsafe fn build_menu() -> isize {
     let view = CreatePopupMenu();
     append_item(view, MF_STRING, CMD_FULLSCREEN, "全屏\tF");
     append_item(view, MF_STRING, CMD_TOPMOST, "窗口置顶");
+
+    let vis_menu = CreatePopupMenu();
+    append_item(vis_menu, MF_STRING, CMD_VIS_SPECTRUM, "频谱柱\tV");
+    append_item(vis_menu, MF_STRING, CMD_VIS_WAVE, "波形图\tV");
+    append_popup(view, vis_menu, "音乐可视化");
+    VIS_MENU.store(vis_menu, Ordering::SeqCst);
+
     append_popup(main, view, "视图(&V)");
     VIEW_MENU.store(view, Ordering::SeqCst);
 
@@ -628,6 +832,21 @@ unsafe fn update_menu_checks() {
             };
         CheckMenuItem(view_menu, CMD_TOPMOST as u32, flags);
     }
+    let vis_menu = VIS_MENU.load(Ordering::SeqCst);
+    if vis_menu != 0 {
+        let current = if VIS_MODE.load(Ordering::SeqCst) == VIS_WAVE {
+            CMD_VIS_WAVE
+        } else {
+            CMD_VIS_SPECTRUM
+        };
+        CheckMenuRadioItem(
+            vis_menu,
+            CMD_VIS_SPECTRUM as u32,
+            CMD_VIS_WAVE as u32,
+            current as u32,
+            MF_BYCOMMAND,
+        );
+    }
 }
 
 /* ---------------- 打开文件 ---------------- */
@@ -644,6 +863,15 @@ fn open_path(path: &Path) {
         *slot = Some(path.to_path_buf());
     }
     mpv_command(&["set", "video-zoom", "0"]);
+    if mode == MODE_AUDIO {
+        let graph = vis_graph(VIS_MODE.load(Ordering::SeqCst));
+        mpv_command(&["set", "lavfi-complex", &graph]);
+        mpv_command(&["set", "keepaspect", "no"]);
+    } else {
+        mpv_command(&["set", "lavfi-complex", ""]);
+        mpv_command(&["set", "keepaspect", "yes"]);
+        clear_peaks();
+    }
     mpv_command(&["loadfile", &path.to_string_lossy(), "replace"]);
     let parent = PARENT.load(Ordering::SeqCst);
     if parent != 0 {
@@ -659,8 +887,45 @@ fn open_path(path: &Path) {
             .unwrap_or_default();
         let label = format!("♪ {name}");
         mpv_command(&["show-text", &label, "3000"]);
+        start_peaks(path);
     }
     refresh_state();
+    invalidate_bar();
+}
+
+/// 后台提取整首音频的波形峰值（独立 mpv 实例离线解码，不阻塞当前播放）
+fn start_peaks(path: &Path) {
+    let generation = PEAK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Ok(mut guard) = PEAKS.lock() {
+        *guard = None;
+    }
+    let Some(api) = with_ctx(|api, _| *api) else {
+        return;
+    };
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let peaks = mpv::dump_peaks(&api, &path, PEAK_BARS, &|| {
+            PEAK_GEN.load(Ordering::SeqCst) != generation
+        });
+        let Some(peaks) = peaks else {
+            return;
+        };
+        if PEAK_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Ok(mut guard) = PEAKS.lock() {
+            *guard = Some((generation, peaks));
+        }
+        invalidate_bar();
+    });
+    invalidate_bar();
+}
+
+fn clear_peaks() {
+    PEAK_GEN.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = PEAKS.lock() {
+        *guard = None;
+    }
     invalidate_bar();
 }
 
@@ -800,6 +1065,7 @@ fn handle_drop(hdrop: isize) {
             mpv_command(&["sub-add", &path.to_string_lossy()]);
             mpv_command(&["show-text", "已加载字幕", "2000"]);
         } else if path.is_file() {
+            add_history(&path);
             open_path(&path);
         }
     }
@@ -917,6 +1183,37 @@ fn set_loop_mode(mode: u8) {
 fn cycle_loop_mode() {
     let next = (LOOP_MODE.load(Ordering::SeqCst) + 1) % 3;
     set_loop_mode(next);
+}
+
+fn set_vis_mode(mode: u8) {
+    let mode = if mode == VIS_WAVE {
+        VIS_WAVE
+    } else {
+        VIS_SPECTRUM
+    };
+    VIS_MODE.store(mode, Ordering::SeqCst);
+    if MEDIA_MODE.load(Ordering::SeqCst) == MODE_AUDIO {
+        let graph = vis_graph(mode);
+        mpv_command(&["set", "lavfi-complex", &graph]);
+    }
+    unsafe {
+        update_menu_checks();
+    }
+    let label = if mode == VIS_WAVE {
+        "音乐可视化：波形图"
+    } else {
+        "音乐可视化：频谱柱"
+    };
+    mpv_command(&["show-text", label, "1500"]);
+}
+
+fn cycle_vis_mode() {
+    let next = if VIS_MODE.load(Ordering::SeqCst) == VIS_WAVE {
+        VIS_SPECTRUM
+    } else {
+        VIS_WAVE
+    };
+    set_vis_mode(next);
 }
 
 fn zoom_value() -> f64 {
@@ -1078,6 +1375,7 @@ fn show_keys_help(parent: isize) {
         Esc\t退出全屏\n\
         PageUp / PageDown\t上一个 / 下一个文件\n\
         L\t切换循环模式（不循环 / 单文件 / 列表）\n\
+        V\t切换音乐可视化（频谱柱 / 波形图）\n\
         S\t截图\n\
         Ctrl+O\t打开文件\n\
         0\t还原图片缩放（图片模式滚轮缩放）\n\n\
@@ -1109,6 +1407,7 @@ fn handle_command(hwnd: isize, id: usize) {
     match id {
         CMD_OPEN => {
             if let Some(path) = pick_file(hwnd) {
+                add_history(&path);
                 open_path(&path);
             }
         }
@@ -1127,8 +1426,13 @@ fn handle_command(hwnd: isize, id: usize) {
         CMD_LOOP_LIST => set_loop_mode(2),
         CMD_FULLSCREEN => toggle_fullscreen(),
         CMD_TOPMOST => toggle_topmost(),
+        CMD_VIS_SPECTRUM => set_vis_mode(VIS_SPECTRUM),
+        CMD_VIS_WAVE => set_vis_mode(VIS_WAVE),
         CMD_KEYS => show_keys_help(hwnd),
         CMD_ABOUT => show_about(hwnd),
+        other if other >= CMD_HISTORY_BASE && other < CMD_HISTORY_BASE + HISTORY_MAX => {
+            open_history(other - CMD_HISTORY_BASE);
+        }
         other if other >= CMD_SPEED_BASE && other < CMD_SPEED_BASE + SPEED_MENU_ITEMS.len() => {
             let speed = SPEED_MENU_ITEMS[other - CMD_SPEED_BASE];
             set_speed(speed);
@@ -1213,6 +1517,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
             if ctrl && wparam as i32 == 0x4F {
                 // Ctrl+O：打开文件
                 if let Some(path) = pick_file(hwnd) {
+                    add_history(&path);
                     open_path(&path);
                 }
                 return 0;
@@ -1227,6 +1532,7 @@ unsafe extern "system" fn wnd_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                 0x22 => play_step(1),                   // PageDown：下一个
                 0x4D => toggle_mute(),                  // M：静音
                 0x4C => cycle_loop_mode(),              // L：循环模式
+                0x56 => cycle_vis_mode(),               // V：切换音乐可视化
                 0x53 => take_screenshot(),              // S：截图
                 0x46 | 0x0D => toggle_fullscreen(),     // F / 回车：全屏
                 0x30 => reset_zoom(),                   // 0：还原图片缩放
@@ -1390,16 +1696,11 @@ fn draw_text(hdc: isize, text: &str, rect: &mut RectI, size: i32, color: u32, ic
     }
 }
 
-fn draw_track(hdc: isize, rect: &RectI, ratio: f64, dim: bool) {
+fn draw_knob(hdc: isize, rect: &RectI, ratio: f64) {
     let ratio = ratio.clamp(0.0, 1.0);
-    fill(hdc, rect, COL_TRACK);
     let width = rect.right - rect.left;
-    let mut done = *rect;
-    done.right = rect.left + (width as f64 * ratio) as i32;
-    fill(hdc, &done, if dim { COL_TRACK } else { COL_ACCENT });
-
     let center_y = (rect.top + rect.bottom) / 2;
-    let center_x = done.right;
+    let center_x = rect.left + (width as f64 * ratio) as i32;
     let radius = 5;
     unsafe {
         let brush = CreateSolidBrush(COL_KNOB);
@@ -1414,6 +1715,55 @@ fn draw_track(hdc: isize, rect: &RectI, ratio: f64, dim: bool) {
         SelectObject(hdc, old);
         DeleteObject(brush);
     }
+}
+
+fn draw_track(hdc: isize, rect: &RectI, ratio: f64, dim: bool) {
+    let ratio = ratio.clamp(0.0, 1.0);
+    fill(hdc, rect, COL_TRACK);
+    let width = rect.right - rect.left;
+    let mut done = *rect;
+    done.right = rect.left + (width as f64 * ratio) as i32;
+    fill(hdc, &done, if dim { COL_TRACK } else { COL_ACCENT });
+    draw_knob(hdc, rect, ratio);
+}
+
+/// 音频模式进度区：绘制整首音频的波形总览，逐像素连续铺满整个进度区（不收窄、无缝隙）；
+/// 上/下包络分别按正峰、负峰绘制，已播放部分用强调色、未播放部分用灰色
+fn draw_wave_overview(hdc: isize, rect: &RectI, peaks: &[(f32, f32)], ratio: f64) {
+    if peaks.is_empty() {
+        return;
+    }
+    let ratio = ratio.clamp(0.0, 1.0);
+    let width = (rect.right - rect.left).max(1) as usize;
+    let half = ((rect.bottom - rect.top).max(1) as f64) / 2.0;
+    let split = rect.left + (width as f64 * ratio).round() as i32;
+    let center = (rect.top + rect.bottom) / 2;
+    let count = peaks.len() as f64;
+    for pixel in 0..width {
+        let x = rect.left + pixel as i32;
+        let start = ((pixel as f64 * count / width as f64) as usize).min(peaks.len() - 1);
+        let end = ((((pixel + 1) as f64 * count / width as f64).ceil() as usize)
+            .max(start + 1))
+        .min(peaks.len());
+        let mut up = 0f32;
+        let mut down = 0f32;
+        for (peak_up, peak_down) in &peaks[start..end] {
+            up = up.max(*peak_up);
+            down = down.max(*peak_down);
+        }
+        let up_px = (up as f64 * half).round() as i32;
+        let down_px = (down as f64 * half).round() as i32;
+        let top = center - up_px;
+        let bottom = (center + down_px).max(top + 1);
+        let column = RectI {
+            left: x,
+            top,
+            right: x + 1,
+            bottom,
+        };
+        fill(hdc, &column, if x <= split { COL_ACCENT } else { COL_WAVE });
+    }
+    draw_knob(hdc, rect, ratio);
 }
 
 fn fmt_time(seconds: f64) -> String {
@@ -1438,11 +1788,32 @@ fn fmt_speed(speed: f64) -> String {
 
 unsafe fn paint_bar(hwnd: isize) {
     let mut ps: PaintStruct = std::mem::zeroed();
-    let hdc = BeginPaint(hwnd, &mut ps);
+    let screen = BeginPaint(hwnd, &mut ps);
     let mut client = RectI::default();
     GetClientRect(hwnd, &mut client);
     let width = client.right.max(1);
     let height = client.bottom.max(1);
+
+    // 双缓冲：先画到内存位图，再一次性贴到屏幕，避免重绘时（尤其波形总览）闪烁
+    let mem = CreateCompatibleDC(screen);
+    let bitmap = CreateCompatibleBitmap(screen, width, height);
+    let old = SelectObject(mem, bitmap);
+    paint_bar_content(mem, width, height);
+    BitBlt(screen, 0, 0, width, height, mem, 0, 0, 0x00CC_0020);
+    SelectObject(mem, old);
+    DeleteObject(bitmap);
+    DeleteDC(mem);
+
+    EndPaint(hwnd, &ps);
+}
+
+unsafe fn paint_bar_content(hdc: isize, width: i32, height: i32) {
+    let client = RectI {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
 
     fill(hdc, &client, COL_BAR);
     fill(
@@ -1481,7 +1852,6 @@ unsafe fn paint_bar(hwnd: isize) {
         draw_text(hdc, "\u{e722}", &mut shot, 18, COL_ICON, true);
         let mut fullscreen = layout.fullscreen;
         draw_text(hdc, "\u{e740}", &mut fullscreen, 18, COL_ICON, true);
-        EndPaint(hwnd, &ps);
         return;
     }
 
@@ -1545,13 +1915,32 @@ unsafe fn paint_bar(hwnd: isize) {
         draw_text(hdc, "\u{e722}", &mut shot, 18, COL_ICON, true);
     }
 
-    if state.duration > 0.0 {
-        draw_track(hdc, &layout.seek, current / state.duration, false);
+    let ratio = if state.duration > 0.0 {
+        current / state.duration
     } else {
-        draw_track(hdc, &layout.seek, 0.0, false);
+        0.0
+    };
+    let peaks = if mode == MODE_AUDIO {
+        PEAKS.lock().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|(generation, _)| *generation == PEAK_GEN.load(Ordering::SeqCst))
+                .map(|(_, peaks)| peaks.clone())
+        })
+    } else {
+        None
+    };
+    if let Some(peaks) = peaks {
+        let wave = RectI {
+            left: layout.seek.left,
+            right: layout.seek.right,
+            top: center - 20,
+            bottom: center + 20,
+        };
+        draw_wave_overview(hdc, &wave, &peaks, ratio);
+    } else {
+        draw_track(hdc, &layout.seek, ratio, false);
     }
-
-    EndPaint(hwnd, &ps);
 }
 
 unsafe extern "system" fn bar_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -1603,7 +1992,11 @@ unsafe extern "system" fn bar_proc(hwnd: isize, msg: u32, wparam: usize, lparam:
                 DRAG.store(2, Ordering::SeqCst);
                 SetCapture(hwnd);
                 set_volume(ratio_of(&layout.volume, x) * 100.0);
-            } else if contains(&expand(&layout.seek), x, y) {
+            } else if contains(&expand(&layout.seek), x, y)
+                || (MEDIA_MODE.load(Ordering::SeqCst) == MODE_AUDIO
+                    && x >= layout.seek.left - 6
+                    && x <= layout.seek.right + 6)
+            {
                 DRAG.store(1, Ordering::SeqCst);
                 SetCapture(hwnd);
                 let state = state_snapshot();
@@ -1713,6 +2106,7 @@ fn run(dll: &Path, initial: Option<PathBuf>) -> Result<(), String> {
         let class_name = register_class(CLASS_MAIN, wnd_proc, icon, instance);
         let bar_name = register_class(CLASS_BAR, bar_proc, 0, instance);
 
+        load_history();
         let menu = build_menu();
 
         // 默认 1280x720 的画面区 + 底部控制条，居中显示（含菜单栏）
@@ -1850,23 +2244,19 @@ fn run(dll: &Path, initial: Option<PathBuf>) -> Result<(), String> {
             });
         }
 
-        // 没有命令行参数时弹出打开文件对话框；取消则直接退出
+        // 启动时不强制选择文件：没有命令行参数时直接显示空白窗口，
+        // 之后可通过菜单 / Ctrl+O 或拖拽文件打开；仅当命令行传入的路径无效时报错
         let chosen = match initial {
-            Some(path) => Some(path),
-            None => pick_file(hwnd),
-        };
-        let chosen = match chosen {
-            Some(path) if path.is_file() => path,
+            Some(path) if path.is_file() => Some(path),
             Some(path) => {
                 shutdown(handle, terminate, hwnd);
                 return Err(format!("文件不存在或无法读取：{}", path.display()));
             }
-            None => {
-                shutdown(handle, terminate, hwnd);
-                return Ok(());
-            }
+            None => None,
         };
-        open_path(&chosen);
+        if let Some(chosen) = chosen {
+            open_path(&chosen);
+        }
         SetTimer(hwnd, 1, 200, std::ptr::null());
         refresh_state();
         update_menu_checks();

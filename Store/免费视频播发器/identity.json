@@ -1,0 +1,10 @@
+{
+  "identityName": "7395C427.PENDING",
+  "publisher": "CN=0220A900-026B-463F-AEFE-0F5505669E86",
+  "publisherDisplayName": "海边知心人",
+  "packageFamilyName": "7395C427.PENDING_10hbf8rxree50",
+  "packageSid": "",
+  "storeId": "",
+  "storeDeepLink": "",
+  "note": "本文件是入库占位身份，不含正式商店标识。正式身份（Partner Center 的 Package/Identity/Name、PFN、Package SID、Store ID）请放在同目录 identity.local.json（已 git 忽略，不入库）；打包脚本检测到 identity.local.json 时会优先使用它。提交商店的包由微软重新签名，本地打包默认不签名；需要本地侧载测试时用 bash 'build_msix[免费视频播发器].sh' --sign 生成自签证书。"
+}
